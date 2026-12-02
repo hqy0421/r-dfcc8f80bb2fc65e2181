@@ -1,4 +1,4 @@
-import type { Arc } from '../graph/network';
+import type { Arc, Crossing, Surface } from '../graph/network';
 import type { Observation } from '../field/observations';
 
 export type Profile = {
@@ -42,4 +42,31 @@ export function passability(arc: Arc, profile: Profile, observations: readonly O
     }
   }
   return blocks;
+}
+
+const surfaceLabel: Record<Surface, string> = { paved: 'Paved', firm: 'Firm', loose: 'Loose' };
+const crossingLabel: Record<Crossing, string> = { none: 'No crossing', marked: 'Marked crossing', signal: 'Signal crossing' };
+
+/**
+ * Plain-language record of why an arc is legal for a given profile in the
+ * direction of travel. This is the per-leg "basis" shown to each traveller; it
+ * mirrors the hard restrictions in passability() but always returns the
+ * applicable rule and the measured value rather than only failures.
+ */
+export function traversalBasis(arc: Arc, profile: Profile, observations: readonly Observation[],
+                              at: number): string[] {
+  const { edge, slope } = arc;
+  const basis: string[] = [];
+  basis.push(`${edge.direction === 'both' ? 'Two-way' : edge.direction === 'forward' ? 'Forward only' : 'Reverse only'}` +
+    ` · travelling ${arc.direction}`);
+  const direction = slope > 0 ? 'up' : slope < 0 ? 'down' : 'level';
+  const limit = slope >= 0 ? profile.maxUphill : profile.maxDownhill;
+  basis.push(`Grade ${Math.abs(slope)}% ${direction}, within ${profile.label} limit ${limit}%`);
+  basis.push(`${surfaceLabel[edge.surface]} surface${edge.surface === 'loose' && profile.allowLoose ? ' allowed' : ''}`);
+  basis.push(crossingLabel[edge.crossing] +
+    (edge.crossing === 'marked' && profile.signalOnly ? ' (no signal)' : ''));
+  const closures = observations.filter(row => row.edgeId === edge.id && active(row, at));
+  basis.push(closures.length === 0 ? 'No active closure' :
+    `Closed: ${closures.map(row => row.note).join('; ')}`);
+  return basis;
 }

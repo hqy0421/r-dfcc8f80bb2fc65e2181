@@ -6,9 +6,13 @@ import { pointFor, type Position } from '../locate/project';
 
 const svgHeight = 205;
 
-export function RegionMap({ network, route, position, blocked }: {
+export type OverlayRoute = { route: Route; color: string };
+
+export function RegionMap({ network, route, routes, meeting, position, blocked }: {
   network: Network;
   route?: Route;
+  routes?: readonly OverlayRoute[];
+  meeting?: Point;
   position?: Position;
   blocked: ReadonlySet<string>;
 }) {
@@ -18,6 +22,7 @@ export function RegionMap({ network, route, position, blocked }: {
   const width = Math.max(...places.map(place => place.x)) + 18 - lowX;
   const height = Math.max(...places.map(place => place.y)) + 12 - lowY;
   const positionPoint = position && pointFor(network, position);
+  const overlays: OverlayRoute[] = route ? [{ route, color: '#09664f' }, ...(routes ?? [])] : [...(routes ?? [])];
 
   return (
     <View style={styles.frame} accessible accessibilityLabel="Local street map. Route and position details are listed below.">
@@ -31,7 +36,7 @@ export function RegionMap({ network, route, position, blocked }: {
             stroke={closed ? '#a34731' : '#a1b4a5'} strokeWidth={closed ? 2 : 1.25}
             strokeDasharray={closed ? '3 2' : undefined} strokeLinecap="round" />;
         })}
-        {route?.legs.map(({ arc, fromFraction, toFraction }, index) => {
+        {overlays.flatMap(({ route: drawn, color }) => drawn.legs.map(({ arc, fromFraction, toFraction }, index) => {
           const from = network.places.get(arc.edge.from);
           const to = network.places.get(arc.edge.to);
           if (!from || !to) return null;
@@ -40,13 +45,14 @@ export function RegionMap({ network, route, position, blocked }: {
           });
           const start = point(fromFraction);
           const end = point(toFraction);
-          return <Line key={index} x1={start.x} y1={start.y} x2={end.x} y2={end.y}
-            stroke="#09664f" strokeWidth={2.7} strokeLinecap="round" />;
-        })}
+          return <Line key={color + index} x1={start.x} y1={start.y} x2={end.x} y2={end.y}
+            stroke={color} strokeWidth={2.7} strokeLinecap="round" />;
+        }))}
         {places.map(place => (
           <Circle key={place.id} cx={place.x} cy={place.y}
             r={place.destination ? 2.7 : 1.5} fill={place.destination ? '#124d3d' : '#6a897a'} />
         ))}
+        {meeting && <Circle cx={meeting.x} cy={meeting.y} r={4.4} fill="#fff" stroke="#b45f1f" strokeWidth={2.2} />}
         {places.filter(place => place.destination).map(place => (
           <MapText key={place.id} x={place.x} y={place.y - 4} fontSize={4.6} fontWeight="bold"
             fill="#152e27" textAnchor={place.x > lowX + width / 2 ? 'end' : 'start'}>{place.name}</MapText>

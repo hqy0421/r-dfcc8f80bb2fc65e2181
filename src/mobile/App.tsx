@@ -6,14 +6,17 @@ import { InstalledRegions, toNetwork } from '../pack/installed';
 import { FieldLog, forRegion, type Observation } from '../field/observations';
 import { active, profiles } from '../rules/passability';
 import { begin, preview, relocate, resume, type Guidance } from '../journey/session';
-import type { RouteResult } from '../journey/route';
-import { RegionMap } from './RegionMap';
+import { basisFor, findMeetings, laterArrival } from '../journey/meeting';
+import type { Route, RouteResult } from '../journey/route';
+import { RegionMap, type OverlayRoute } from './RegionMap';
 
 const source = new RegionSource();
 const installed = new InstalledRegions(AsyncStorage);
 const field = new FieldLog(AsyncStorage);
 const minute = 60_000;
 const demoStart = Date.UTC(2025, 5, 16, 10);
+const personColors = ['#09664f', '#8a3fa0'] as const;
+type Mode = 'solo' | 'meet';
 
 function Action({ label, onPress, selected, disabled, primary }: {
   label: string;
@@ -74,6 +77,38 @@ function RouteDetails({ result, region }: { result: RouteResult; region: Region 
   </View>;
 }
 
+function PersonRoute({ route, region, observations, at, color }: {
+  route: Route;
+  region: Region;
+  observations: readonly Observation[];
+  at: number;
+  color: string;
+}) {
+  const legs = basisFor(route, observations, at);
+  return <View style={styles.stack}>
+    <View style={styles.row}>
+      <View style={[styles.swatch, { backgroundColor: color }]} accessibilityLabel="Route colour" />
+      <Text style={styles.label}>
+        {route.legs.length ? Math.round(route.metres) + ' m' : 'At the meeting point'}
+        {' · '}{route.profile.label}
+      </Text>
+    </View>
+    {legs.map(({ leg, basis }, index) => {
+      const from = leg.fromFraction > 0 && leg.fromFraction < 1;
+      const to = region.places.find(place => place.id === leg.arc.to)?.name ?? leg.arc.to;
+      return <View key={leg.arc.edge.id + '/' + index} style={styles.leg}>
+        <Text style={styles.label}>{leg.arc.edge.name} · {Math.round(leg.metres)} m</Text>
+        <Text style={styles.body}>
+          {from ? 'From current position toward ' : 'Toward '}{to}
+          {' · grade '}{leg.arc.slope}% · {leg.arc.edge.surface}
+        </Text>
+        {basis.map((line, i) => <Text key={i} style={styles.muted}>• {line}</Text>)}
+      </View>;
+    })}
+    {legs.length === 0 && <Text style={styles.muted}>No walking legs; this person starts at the meeting point.</Text>}
+  </View>;
+}
+
 export default function App() {
   const [regions, setRegions] = useState<Region[]>([]);
   const [records, setRecords] = useState<Observation[]>([]);
@@ -85,6 +120,13 @@ export default function App() {
   const [origin, setOrigin] = useState('');
   const [destination, setDestination] = useState('');
   const [profileId, setProfileId] = useState(profiles[0]!.id);
+  const [mode, setMode] = useState<Mode>('solo');
+  const [meetFromA, setMeetFromA] = useState('');
+  const [meetFromB, setMeetFromB] = useState('');
+  const [meetProfileA, setMeetProfileA] = useState(profiles[1]!.id);
+  const [meetProfileB, setMeetProfileB] = useState(profiles[0]!.id);
+  const [meetChoiceId, setMeetChoiceId] = useState('');
+  const [meetDetail, setMeetDetail] = useState<0 | 1 | null>(null);
   const [guidance, setGuidance] = useState<Guidance | null>(null);
   const [at, setAt] = useState(demoStart);
   const [edgeId, setEdgeId] = useState('');
@@ -103,11 +145,31 @@ export default function App() {
       origin && destination ? preview(region, network, origin, destination, profile, records, at) : undefined
   ) : undefined;
 
+  const meetProfileAObj = profiles.find(item => item.id === meetProfileA) ?? profiles[0]!;
+  const meetProfileBObj = profiles.find(item => item.id === meetProfileB) ?? profiles[0]!;
+  const meetings = region && network && meetFromA && meetFromB && meetFromA !== meetFromB ? findMeetings(network, {
+    regionId: region.id, revision: region.revision,
+    travelers: [
+      { label: 'A', origin: { kind: 'place', placeId: meetFromA }, profile: meetProfileAObj },
+      { label: 'B', origin: { kind: 'place', placeId: meetFromB }, profile: meetProfileBObj },
+    ],
+    observations: records, at,
+  }) : [];
+  const meetChoice = meetings.find(candidate => candidate.place.id === meetChoiceId) ?? meetings[0];
+  const meetLater = meetChoice ? laterArrival(meetChoice) : null;
+  const meetRoutes: OverlayRoute[] = meetChoice
+    ? meetChoice.routes.map((route, index) => ({ route, color: personColors[index]! })) : [];
+
   function selectRegion(next?: Region) {
     const places = next?.places.filter(place => place.destination) ?? [];
     setRegionId(next?.id ?? '');
     setOrigin(places[0]?.id ?? '');
     setDestination(places[1]?.id ?? '');
+    setMeetFromA(places[0]?.id ?? '');
+    setMeetFromB(places[1]?.id ?? '');
+    setMeetChoiceId('');
+    setMeetDetail(null);
+    setMode('solo');
     setEdgeId(next?.segments[0]?.id ?? '');
     setNote('');
     setGuidance(null);
@@ -225,15 +287,88 @@ export default function App() {
           </Text>}
           {region && network && <>
             <Card title={region.name + ' map'}>
-              <RegionMap network={network} route={result?.kind === 'route' ? result : undefined}
-                position={position} blocked={activeIds} />
               <View style={styles.row}>
-                <Text style={styles.muted}>Green route · blue location · dashed closure</Text>
+                <Action label="Plan a walk" selected={mode === 'solo'} disabled={busy}
+                  onPress={() => { setMode('solo'); setMeetDetail(null); }} />
+                <Action label="Meet up" selected={mode === 'meet'} disabled={busy}
+                  onPress={() => { setMode('meet'); setMeetDetail(null); }} />
+              </View>
+              <RegionMap network={network}
+                route={mode === 'solo' && result?.kind === 'route' ? result : undefined}
+                routes={mode === 'meet' ? meetRoutes : undefined}
+                meeting={mode === 'meet' ? meetChoice?.place : undefined}
+                position={mode === 'solo' ? position : undefined}
+                blocked={activeIds} />
+              <View style={styles.row}>
+                <Text style={styles.muted}>{mode === 'meet'
+                  ? 'Green and violet routes · ring at meeting point · dashed closure'
+                  : 'Green route · blue location · dashed closure'}</Text>
                 <Text style={styles.muted}>{new Date(at).toISOString().slice(11, 16)} UTC sample time</Text>
               </View>
               <Action label="Advance sample clock by 15 minutes" disabled={busy} onPress={() => setAt(at + 15 * minute)} />
             </Card>
-            <Card title={guidance ? 'Active walk' : 'Plan a walk'}>
+            {mode === 'meet' ? <Card title="Meet at a midpoint">
+              <Text style={styles.body}>
+                The two people start at different places. Each route is planned with that person's own access profile,
+                and a point is only offered when both people have a legal route and can stop there.
+              </Text>
+              <Text style={styles.label}>Person A starts at</Text>
+              <View style={styles.row}>{region.places.map(place =>
+                <Action key={place.id} label={place.name} selected={meetFromA === place.id} disabled={busy}
+                  onPress={() => { setMeetFromA(place.id); setMeetChoiceId(''); setMeetDetail(null); }} />)}</View>
+              <Text style={styles.label}>Person A profile</Text>
+              <View style={styles.row}>{profiles.map(item =>
+                <Action key={item.id} label={item.label} selected={item.id === meetProfileA} disabled={busy}
+                  onPress={() => { setMeetProfileA(item.id); setMeetChoiceId(''); setMeetDetail(null); }} />)}</View>
+              <Text style={styles.label}>Person B starts at</Text>
+              <View style={styles.row}>{region.places.map(place =>
+                <Action key={place.id} label={place.name} selected={meetFromB === place.id} disabled={busy}
+                  onPress={() => { setMeetFromB(place.id); setMeetChoiceId(''); setMeetDetail(null); }} />)}</View>
+              <Text style={styles.label}>Person B profile</Text>
+              <View style={styles.row}>{profiles.map(item =>
+                <Action key={item.id} label={item.label} selected={item.id === meetProfileB} disabled={busy}
+                  onPress={() => { setMeetProfileB(item.id); setMeetChoiceId(''); setMeetDetail(null); }} />)}</View>
+              {meetFromA && meetFromB && meetFromA === meetFromB &&
+                <Text style={styles.warning}>Choose two different starting places.</Text>}
+              {meetFromA && meetFromB && meetFromA !== meetFromB && meetings.length === 0 &&
+                <Text accessibilityLiveRegion="polite" style={styles.warning}>
+                  No meeting point is reachable by both people under the current conditions.
+                </Text>}
+              {meetChoice && <>
+                <Text style={styles.summary}>Best meeting point · {meetChoice.place.name}</Text>
+                <Text style={styles.body}>
+                  Person A arrives in {meetChoice.arrivalsMinutes[0]!.toFixed(1)} min ·{' '}
+                  Person B arrives in {meetChoice.arrivalsMinutes[1]!.toFixed(1)} min
+                </Text>
+                <Text style={styles.muted}>
+                  {meetLater
+                    ? 'Later arrival ' + meetLater.minutes.toFixed(1) + ' min (Person ' + (meetLater.index === 0 ? 'A' : 'B') + ')'
+                    : 'Both arrive together'} · total distance {Math.round(meetChoice.totalMetres)} m
+                  {' · ranked by later arrival, then total distance'}
+                </Text>
+                <Text style={styles.label}>Other options</Text>
+                <View style={styles.row}>{meetings.map(candidate =>
+                  <Action key={candidate.place.id}
+                    label={candidate.place.name + ' · later ' + candidate.latestMinutes.toFixed(1) + ' min · ' +
+                      Math.round(candidate.totalMetres) + ' m'}
+                    selected={candidate.place.id === meetChoice.place.id} disabled={busy}
+                    onPress={() => { setMeetChoiceId(candidate.place.id); setMeetDetail(null); }} />)}</View>
+                <View style={styles.row}>
+                  <Action label="Person A route" selected={meetDetail === 0} disabled={busy}
+                    onPress={() => setMeetDetail(meetDetail === 0 ? null : 0)} />
+                  <Action label="Person B route" selected={meetDetail === 1} disabled={busy}
+                    onPress={() => setMeetDetail(meetDetail === 1 ? null : 1)} />
+                </View>
+                {meetDetail !== null && <Card title={'Person ' + (meetDetail === 0 ? 'A' : 'B') + ' route to ' + meetChoice.place.name}>
+                  <Text style={styles.muted}>
+                    From {network.places.get(meetDetail === 0 ? meetFromA : meetFromB)?.name ?? 'start'}
+                    {' · '}profile {meetDetail === 0 ? meetProfileAObj.label : meetProfileBObj.label}
+                  </Text>
+                  <PersonRoute route={meetChoice.routes[meetDetail]} region={region}
+                    observations={observations} at={at} color={personColors[meetDetail]!} />
+                </Card>}
+              </>}
+            </Card> : <Card title={guidance ? 'Active walk' : 'Plan a walk'}>
               {guidance ? <View style={styles.stack}>
                 <Text style={styles.label}>{'To ' + (network.places.get(guidance.destination)?.name ?? guidance.destination)}</Text>
                 <Text accessibilityLiveRegion="polite" style={styles.body}>{positionName}</Text>
@@ -255,7 +390,7 @@ export default function App() {
               {guidance ? <Action label="End walk" disabled={busy} onPress={() => setGuidance(null)} /> :
                 result?.kind === 'route' && result.legs.length > 0 &&
                 <Action label="Start walk" primary disabled={busy} onPress={() => setGuidance(begin(result))} />}
-            </Card>
+            </Card>}
             {guidance && <Card title="Location samples">
               <Text style={styles.body}>Select a junction or a measured point on a segment. Routing starts from the projected position.</Text>
               <View style={styles.row}>{region.places.map(place =>
@@ -333,4 +468,5 @@ const styles = StyleSheet.create({
   leg: { borderTopWidth: 1, borderColor: '#dbe4d9', paddingVertical: 8, gap: 3 },
   input: { padding: 10, borderColor: '#aebfb3', borderWidth: 1, borderRadius: 10,
     color: '#253c32', minHeight: 44, fontSize: 15 },
+  swatch: { width: 26, height: 6, borderRadius: 3 },
 });
